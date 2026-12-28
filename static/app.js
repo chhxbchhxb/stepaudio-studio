@@ -117,6 +117,7 @@ function showAudio(prefix, blob, metaText, filename) {
   err.classList.add('hidden');
   body.classList.remove('hidden');
   audio.play().catch(() => {});
+  loadUsage(); // 生成会扣额度，顺手刷新顶栏数字
 }
 function showErr(prefix, message) {
   const err = $('#' + prefix + 'Err');
@@ -152,10 +153,15 @@ function showView(name) {
   $$('.rail-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
   $$('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + name));
   $('#viewTitle').textContent = VIEW_TITLES[name];
-  if (location.hash.slice(1) !== name) history.replaceState(null, '', '#' + name);
   window.scrollTo({ top: 0 });
 }
-$$('.rail-btn').forEach((b) => b.addEventListener('click', () => showView(b.dataset.view)));
+function gotoView(name) {
+  if (!VIEW_TITLES[name]) name = 'tts';
+  if (location.hash.slice(1) === name) return showView(name);
+  location.hash = name; // 记进历史，hashchange 里切页（浏览器后退能回上一页）
+}
+$$('.rail-btn').forEach((b) => b.addEventListener('click', () => gotoView(b.dataset.view)));
+window.addEventListener('hashchange', () => showView(location.hash.slice(1) || 'tts'));
 
 fetch('/api/health').then((r) => r.json()).then((d) => {
   const pill = $('#healthPill');
@@ -180,15 +186,21 @@ function fmtCredit(n) {
   return String(Math.round(n));
 }
 
+function usageFailed(pill) {
+  pill.hidden = false;
+  pill.textContent = '额度 —';
+  pill.title = '额度查询失败，点击重试';
+}
+
 async function loadUsage() {
   const pill = $('#usagePill');
   if (!pill) return;
   try {
     const r = await fetch('/api/usage');
-    if (!r.ok) { pill.hidden = true; return; }
+    if (!r.ok) return usageFailed(pill);
     const d = await r.json();
     const b = ((d.quota || {}).credit_buckets || [])[0];
-    if (!b || b.total == null) { pill.hidden = true; return; }
+    if (!b || b.total == null) return usageFailed(pill);
     const total = Number(b.total), remaining = Number(b.remaining);
     const pct = total > 0 ? Math.round((remaining / total) * 100) : 0;
     pill.textContent = '额度 ' + fmtCredit(remaining);
@@ -196,7 +208,7 @@ async function loadUsage() {
     pill.title = `${(d.plan || {}).name || 'Step Plan'} · 剩 ${fmtCredit(remaining)} / ${fmtCredit(total)}（${pct}%）`
       + (reset ? ` · ${reset} 重置` : '') + ' · 点击刷新';
     pill.hidden = false;
-  } catch (_) { pill.hidden = true; }
+  } catch (_) { usageFailed(pill); }
 }
 
 $('#usagePill').addEventListener('click', loadUsage);
@@ -321,11 +333,13 @@ function initTts() {
     };
     const lang = $('#ttsLang').value; if (lang) payload.language = lang;
     const instr = $('#ttsInstruction').value.trim(); if (instr) payload.instruction = instr;
+    const ext = $('#ttsFormat').value || 'mp3';
+    const body = JSON.stringify(payload).replace(/'/g, "'\\''"); // 文本含单引号也不弄断 shell
     const code = `curl --location 'https://api.stepfun.com/step_plan/v1/audio/speech' \\\n` +
       `  -H "Authorization: Bearer $STEPFUN_API_KEY" \\\n` +
       `  -H "Content-Type: application/json" \\\n` +
-      `  -d '${JSON.stringify(payload)}' \\\n` +
-      `  --output step.mp3`;
+      `  -d '${body}' \\\n` +
+      `  --output step.${ext}`;
     const ok = await copyText(code);
     toast(ok ? '已复制 cURL 到剪贴板' : '复制失败');
   });
@@ -476,6 +490,7 @@ function initAsr() {
         st.src.disconnect(); st.proc.disconnect();
         st.stream.getTracks().forEach((t) => t.stop());
         const rate = st.rate;
+        const dur = Date.now() - st.startedAt;
         let total = 0;
         st.chunks.forEach((c) => { total += c.length; });
         const merged = new Float32Array(total);
@@ -487,7 +502,7 @@ function initAsr() {
         asrBlob = wav; asrName = 'recording.wav';
         $('#asrFileMeta').textContent = `录音 · ${fmtBytes(wav.size)}`;
         $('#asrDrop').classList.add('hasfile');
-        $('#asrDrop').querySelector('.big').textContent = '已录音（' + mmss(st.duration) + '）';
+        $('#asrDrop').querySelector('.big').textContent = '已录音（' + mmss(dur) + '）';
         $('#asrRecHint').textContent = '录音完成，已作为待识别音频';
       } catch (e) {
         toast('录音处理失败：' + e.message);
@@ -503,7 +518,7 @@ function initAsr() {
       const chunks = [];
       proc.onaudioprocess = (e) => { chunks.push(new Float32Array(e.inputBuffer.getChannelData(0))); };
       src.connect(proc); proc.connect(ctx.destination);
-      recState = { stream, ctx, src, proc, chunks, rate: ctx.sampleRate, startedAt: Date.now(), duration: 0 };
+      recState = { stream, ctx, src, proc, chunks, rate: ctx.sampleRate, startedAt: Date.now() };
       recBtn.textContent = '■ 停止录音';
       $('#asrRecHint').textContent = '正在录音……再点一次停止';
     } catch (e) {
@@ -1017,6 +1032,7 @@ const MUSIC_IDEAS = [
   '轻快的爵士摇摆，萨克斯与行走贝斯，慵懒的午后。',
 ];
 const MUSIC_TAG_LIST = ['Verse', 'Chorus', 'Instrumental', 'Intro', 'Outro', 'Pre-Chorus', 'Bridge', 'Hook', 'Drop'];
+const MUSIC_EMPTY_TEXT = '还没有作品。上面写一句描述，点「开始创作」。';
 
 let musicTask = 'song';
 let musicCoverB64 = null;
@@ -1067,33 +1083,51 @@ function musicShowTask() {
       : '提交后异步生成，一般 1–3 分钟。';
 }
 
+function musicHistSig(h) {
+  return [h.title || '', h.caption || '', h.size || 0, h.format || '', (h.lyrics || '').length].join('|');
+}
+
+function musicHistItem(h) {
+  const url = `/api/music/library/${encodeURIComponent(h.id)}`;
+  const title = h.title || '未命名';
+  const item = document.createElement('div');
+  item.className = 'mh-item';
+  item.dataset.id = h.id;
+  item.dataset.sig = musicHistSig(h);
+  item.innerHTML = `<div class="mh-cap"><b>${escHtml(title)}</b> · ${escHtml((h.caption || '').slice(0, 60))}</div>
+      <audio controls preload="none" src="${url}"></audio>
+      <div class="result-meta"><span>${escHtml(fmtBytes(h.size || 0))} · ${escHtml((h.format || 'mp3').toUpperCase())}</span>
+        <span class="mh-actions"><a class="btn ghost small" href="${url}" download="${escAttr(musicFileSafe(title, h.format || 'mp3'))}">下载</a>
+        <button class="btn ghost small" type="button" data-del="${escAttr(h.id)}">删除</button></span></div>`;
+  if (h.lyrics) {
+    const det = document.createElement('details');
+    det.className = 'lyrics-out';
+    det.innerHTML = `<summary>歌词</summary><pre>${escHtml(h.lyrics)}</pre>`;
+    item.appendChild(det);
+  }
+  return item;
+}
+
+// 按 id 就地更新：条目没变就不动 DOM，免得正在播的 audio 被销毁
 function updateMusicHist() {
   const wrap = $('#musicHistory');
-  wrap.innerHTML = '';
   if (!musicHistory.length) {
     wrap.innerHTML = '<div class="hint">还没有作品，去创作第一首吧。</div>';
     $('#musicHistCount').textContent = '';
     return;
   }
   $('#musicHistCount').textContent = musicHistory.length + ' 首';
-  musicHistory.forEach((h) => {
-    const url = `/api/music/library/${encodeURIComponent(h.id)}`;
-    const title = h.title || '未命名';
-    const item = document.createElement('div');
-    item.className = 'mh-item';
-    item.innerHTML = `<div class="mh-cap"><b>${escHtml(title)}</b> · ${escHtml((h.caption || '').slice(0, 60))}</div>
-      <audio controls preload="none" src="${url}"></audio>
-      <div class="result-meta"><span>${escHtml(fmtBytes(h.size || 0))} · ${escHtml((h.format || 'mp3').toUpperCase())}</span>
-        <span class="mh-actions"><a class="btn ghost small" href="${url}" download="${escAttr(musicFileSafe(title, h.format || 'mp3'))}">下载</a>
-        <button class="btn ghost small" type="button" data-del="${escAttr(h.id)}">删除</button></span></div>`;
-    if (h.lyrics) {
-      const det = document.createElement('details');
-      det.className = 'lyrics-out';
-      det.innerHTML = `<summary>歌词</summary><pre>${escHtml(h.lyrics)}</pre>`;
-      item.appendChild(det);
-    }
-    wrap.appendChild(item);
+  wrap.querySelectorAll(':scope > .hint').forEach((n) => n.remove());
+  const existing = new Map($$(':scope > .mh-item', wrap).map((el) => [el.dataset.id, el]));
+  const keep = new Set();
+  musicHistory.forEach((h, idx) => {
+    let el = existing.get(h.id);
+    if (!el || el.dataset.sig !== musicHistSig(h)) el = musicHistItem(h);
+    keep.add(h.id);
+    const cur = wrap.children[idx];
+    if (cur !== el) wrap.insertBefore(el, cur || null);
   });
+  existing.forEach((el, id) => { if (!keep.has(id)) el.remove(); });
 }
 
 const MUSIC_PENDING_KEY = 'sas.music.pending';
@@ -1113,6 +1147,7 @@ async function musicPollTask(tid, cap, t0) {
   $('#musicErr').classList.add('hidden');
   $('#musicEmpty').classList.remove('hidden');
   $('#musicEmpty').textContent = '生成中，一般 1–3 分钟…';
+  $('#musicBody').classList.add('hidden'); // 别让上一首的结果和「生成中」同时挂着
   try {
     let queryFails = 0;
     for (;;) {
@@ -1157,6 +1192,7 @@ async function musicPollTask(tid, cap, t0) {
     clearMusicPending();
     musicPolling = false;
     setBusy(btn, false);
+    $('#musicEmpty').textContent = MUSIC_EMPTY_TEXT; // 失败时别留着「生成中…」
   }
 }
 
@@ -1213,6 +1249,7 @@ function initMusic() {
     const cap = caption.value.trim();
     const topic = ($('#musicLyricsTopic').value || '').trim();
     if (!cap && !topic) return toast('先写音乐描述或主题');
+    if ($('#musicLyrics').value.trim() && !confirm('已有歌词，AI 写词会覆盖，继续？')) return;
     setBusy(btn, true, '写词中…');
     try {
       const res = await postJSON('/api/music/lyrics', { caption: cap, topic });
@@ -1346,4 +1383,5 @@ initGen();
 initMusic();
 initVoices();
 
-showView(location.hash.slice(1) || 'tts');
+showView(VIEW_TITLES[location.hash.slice(1)] ? location.hash.slice(1) : 'tts');
+if (!VIEW_TITLES[location.hash.slice(1)]) history.replaceState(null, '', '#tts');

@@ -171,7 +171,7 @@ def _asr_sse(payload: dict) -> dict:
                         text += delta
                         start = ev.get("start_time")
                         if segments and start is not None and segments[-1].get("start_ms") is not None:
-                            # 同一口气的碎字并成一条（间隔 < 800ms）
+                            # 同一口气的碎字并成一条（间隔 < 1500ms）
                             if start - segments[-1]["start_ms"] < 1500:
                                 segments[-1]["text"] += delta
                             else:
@@ -201,6 +201,12 @@ def _unescape_lyrics(s):
     if not s:
         return ""
     return s.replace("\\n", "\n")
+
+
+def _music_audio_path(mid, meta):
+    """meta 里的 format 只留短字母数字，再拼音频文件路径（GET / DELETE 共用）。"""
+    fmt = re.sub(r"[^a-z0-9]", "", str(meta.get("format") or "mp3").lower())[:6] or "mp3"
+    return DATA_DIR / (mid + "." + fmt)
 
 
 def _music_library():
@@ -461,7 +467,7 @@ class Handler(BaseHTTPRequestHandler):
                 meta = json.loads(mp.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 return self._json(404, {"error": {"message": "not found"}})
-            ap = DATA_DIR / (mid + "." + str(meta.get("format") or "mp3"))
+            ap = _music_audio_path(mid, meta)
             if not ap.is_file():
                 return self._json(404, {"error": {"message": "not found"}})
             ctype = mimetypes.guess_type(ap.name)[0] or "audio/mpeg"
@@ -520,9 +526,8 @@ class Handler(BaseHTTPRequestHandler):
                 meta = json.loads(mp.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 meta = {}
-            fmt = re.sub(r"[^a-z0-9]", "", str(meta.get("format") or "mp3").lower())[:6] or "mp3"
             removed = []
-            for p in (mp, DATA_DIR / (mid + "." + fmt)):
+            for p in (mp, _music_audio_path(mid, meta)):
                 try:
                     if p.is_file():
                         p.unlink()
