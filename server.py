@@ -196,6 +196,13 @@ def _asr_sse(payload: dict) -> dict:
     return {"text": text, "segments": segments, "usage": usage}
 
 
+def _unescape_lyrics(s):
+    """StepFun 返回的歌词里换行是字面量 \\n（双转义），转回真换行。"""
+    if not s:
+        return ""
+    return s.replace("\\n", "\n")
+
+
 def _music_library():
     """列出 data/music 下已保存歌曲的元数据（新 → 旧）。"""
     items = []
@@ -270,7 +277,7 @@ def _music_save(task_id, q):
             "title": meta.get("title") or "",
             "caption": q.get("caption") or "",
             "rewritten_caption": q.get("rewritten_caption") or "",
-            "lyrics": q.get("rewritten_lyrics") or q.get("lyrics") or "",
+            "lyrics": _unescape_lyrics(q.get("rewritten_lyrics") or q.get("lyrics") or ""),
             "task": q.get("task") or "",
             "format": fmt,
             "size": len(audio),
@@ -470,6 +477,9 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, UnicodeDecodeError):
                 q = None
             if isinstance(q, dict) and q.get("status") == "SUCCESS" and q.get("audio"):
+                for k in ("lyrics", "rewritten_lyrics"):
+                    if isinstance(q.get(k), str):
+                        q[k] = _unescape_lyrics(q[k])
                 try:
                     meta = _music_save(payload.get("task_id"), q)
                 except Exception as e:  # noqa: BLE001 — 落盘失败不影响播放
