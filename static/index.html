@@ -1,0 +1,402 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StepAudio Studio · 本地 StepAudio Playground</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="app">
+  <aside class="rail">
+    <a class="rail-logo" href="/" title="StepAudio Studio">声</a>
+    <nav class="rail-nav">
+      <button class="rail-btn active" data-view="tts" title="StepAudio 3 语音合成">
+        <svg viewBox="0 0 24 24"><path d="M4 10v4M8 6v12M12 9v6M16 4v16M20 10v4"/></svg>
+      </button>
+      <button class="rail-btn" data-view="design" title="声音设计 / 克隆">
+        <svg viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 17l.6 1.6L21 19l-1.4.6L19 21l-.6-1.4L17 19l1.4-.4z"/></svg>
+      </button>
+      <button class="rail-btn" data-view="asr" title="StepAudio 3 语音识别">
+        <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+      </button>
+      <button class="rail-btn" data-view="realtime" title="StepAudio 3 实时语音">
+        <svg viewBox="0 0 24 24"><path d="M4 6h16v10H9l-5 4z"/><path d="M8 10.5h8M8 13h5"/></svg>
+      </button>
+      <button class="rail-btn" data-view="gen" title="StepAudio 3 生成">
+        <svg viewBox="0 0 24 24"><path d="M6 3h9l3 3v15H6z"/><path d="M9 8h6M9 12h6M9 16h4"/></svg>
+      </button>
+      <button class="rail-btn" data-view="music" title="StepAudio 3 音乐">
+        <svg viewBox="0 0 24 24"><path d="M9 18V5l10-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg>
+      </button>
+      <button class="rail-btn" data-view="voices" title="声音库">
+        <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9v6M12 8v8M16 10v4"/></svg>
+      </button>
+    </nav>
+    <div class="rail-foot"><span class="rail-dot" id="railDot"></span></div>
+  </aside>
+
+  <div class="stage">
+    <header class="topbar">
+      <h1 id="viewTitle">StepAudio 3 语音合成</h1>
+      <span class="pill" id="healthPill">连接中…</span>
+    </header>
+
+    <main>
+      <!-- ================= 语音合成 ================= -->
+      <section class="view active" id="view-tts">
+        <div class="view-head">
+          <h2>文本转语音</h2>
+          <p class="sub">将文本转换为自然语音，支持情感与风格控制。</p>
+        </div>
+        <div class="starter-row">
+          <span class="starter-label">起始位置</span>
+          <button class="chip" data-seed="story">讲个故事</button>
+          <button class="chip" data-seed="ad">拍一条广告</button>
+          <button class="chip" data-seed="tutor">当一次家教</button>
+        </div>
+        <div class="tts-grid">
+          <div class="card tts-text-card">
+            <div class="card-label"><span>文本</span><span class="counter" id="ttsCount">0 字符</span></div>
+            <textarea class="bare" id="ttsText" rows="8" placeholder="在此输入或粘贴文本…"></textarea>
+            <div class="row" style="margin-top:12px">
+              <button class="btn primary" id="ttsGo">生成语音</button>
+              <button class="btn ghost small" id="ttsCopyApi">复制 API 代码</button>
+            </div>
+          </div>
+          <div class="tts-side">
+            <div class="card">
+              <div class="card-label"><span>声音</span></div>
+              <div class="voice-pick">
+                <span class="avatar" id="ttsVoiceAvatar">雅</span>
+                <div>
+                  <div class="voice-name" id="ttsVoiceName">优雅温柔女声</div>
+                  <div class="voice-meta" id="ttsVoiceId">elegantgentle-female</div>
+                </div>
+                <button class="btn small" id="ttsVoiceChange">更换</button>
+              </div>
+            </div>
+            <div class="card row-card">
+              <span class="card-label" style="margin:0">语言</span>
+              <select id="ttsLang">
+                <option value="zh" selected>中文</option>
+                <option value="en">English</option>
+                <option value="ja">日本語</option>
+                <option value="">自动</option>
+              </select>
+            </div>
+            <details class="card adv-card">
+              <summary>高级 <span class="muted">模型、格式与语速</span></summary>
+              <div class="adv-inner">
+                <div class="adv-two">
+                  <label class="field"><span>模型</span>
+                    <select id="ttsModel"><option>stepaudio-3-tts</option><option>stepaudio-2.5-tts</option></select>
+                  </label>
+                  <label class="field"><span>格式</span>
+                    <select id="ttsFormat"><option>mp3</option><option>wav</option><option>flac</option><option>opus</option><option>pcm</option></select>
+                  </label>
+                </div>
+                <label class="field"><span>语速 <output id="ttsSpeedOut">1.00×</output></span>
+                  <input type="range" id="ttsSpeed" min="0.5" max="2" step="0.05" value="1">
+                </label>
+                <label class="field"><span>音量 <output id="ttsVolumeOut">1.00×</output></span>
+                  <input type="range" id="ttsVolume" min="0.1" max="2" step="0.05" value="1">
+                </label>
+                <label class="field"><span>语气 instruction（选填，≤500 字）</span>
+                  <input type="text" id="ttsInstruction" maxlength="500" placeholder="例如：语速自然，语气亲切松弛">
+                </label>
+                <div class="tone-chips" id="ttsTones"></div>
+              </div>
+            </details>
+          </div>
+        </div>
+        <div class="card result-card">
+          <div class="card-label"><span>生成音频</span><span class="counter" id="ttsTook"></span></div>
+          <div class="result-empty" id="ttsEmpty">生成的音频将显示在这里</div>
+          <div class="result-body hidden" id="ttsBody">
+            <audio id="ttsAudio" controls></audio>
+            <div class="result-meta"><span id="ttsMeta"></span><a class="btn ghost small" id="ttsDownload" download>下载音频</a></div>
+          </div>
+          <div class="result-err hidden" id="ttsErr"></div>
+        </div>
+      </section>
+
+      <!-- ================= 声音设计 ================= -->
+      <section class="view" id="view-design">
+        <div class="view-head">
+          <h2>声音设计</h2>
+          <p class="sub">用一段描述设计音色。挑一句试听文本，听听这个声音讲出来的样子。</p>
+        </div>
+        <div class="seg-tabs" id="designTabs">
+          <button class="seg-tab active" data-dtab="design">声音设计</button>
+          <button class="seg-tab" data-dtab="clone">声音克隆</button>
+        </div>
+        <div id="designPane">
+          <div class="design-grid">
+            <div class="card">
+              <div class="card-label"><span>语种</span></div>
+              <div class="row" id="designLangRow">
+                <button class="chip active" data-dlang="zh">中文</button>
+                <button class="chip" data-dlang="en">English</button>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-label"><span>音色描述</span><span class="counter" id="designDescCount">0 / 500</span></div>
+              <textarea id="designDesc" rows="3" maxlength="500" placeholder="例如：一位三十多岁、温柔耐心的女老师，吐字清晰、语速平缓。"></textarea>
+              <div class="examples" id="designExamples">
+                <button class="example-btn" data-fill="一位三十多岁、温柔耐心的女老师，吐字清晰、语速平缓。">一位三十多岁、温柔耐心的女老师，吐字清晰、语速平缓。</button>
+                <button class="example-btn" data-fill="低沉自信的男性纪录片旁白。">低沉自信的男性纪录片旁白。</button>
+                <button class="example-btn" data-fill="明亮友好、语气轻快的年轻助理。">明亮友好、语气轻快的年轻助理。</button>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-label"><span>试听文本</span><span class="counter" id="designTextCount">0 / 65</span></div>
+              <textarea id="designText" rows="2" maxlength="65" placeholder="试听文本需 15–65 个字。"></textarea>
+              <div class="hint" style="margin-top:6px">试听文本需 15–65 个字。</div>
+            </div>
+            <div class="row">
+              <button class="btn primary" id="designGo">生成音色</button>
+              <span class="hint">用 stepaudio-3-gen 的音色设计能力，生成一条试听。</span>
+            </div>
+            <div class="card result-card">
+              <div class="card-label"><span>试听结果</span><span class="counter" id="designTook"></span></div>
+              <div class="result-empty" id="designEmpty">生成的试听音频会出现在这里</div>
+              <div class="result-body hidden" id="designBody">
+                <audio id="designAudio" controls></audio>
+                <div class="result-meta"><span id="designMeta"></span><a class="btn ghost small" id="designDownload" download>下载音频</a></div>
+              </div>
+              <div class="result-err hidden" id="designErr"></div>
+            </div>
+          </div>
+        </div>
+        <div id="clonePane" hidden>
+          <div class="card">
+            <p class="hint">声音克隆需要 <code>create-voice</code> 接口，不在 Step Plan 开放的接口清单里，这一版先不做。声音库里的 6 个系统音色可以直接在语音合成和实时语音里用。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= 语音识别 ================= -->
+      <section class="view" id="view-asr">
+        <div class="view-head">
+          <h2>StepAudio 3 语音识别</h2>
+          <p class="sub">上传音频或实时录音，获取带时间戳的文本。</p>
+        </div>
+        <div class="asr-grid">
+          <div>
+            <div class="card">
+              <div class="card-label"><span>上传音频</span><span class="counter" id="asrFileMeta"></span></div>
+              <div class="dropzone" id="asrDrop">
+                <div class="big">拖放文件到这里，或点击选择</div>
+                <div class="small">支持 MP3 / WAV / M4A / OGG，最大 25 MB</div>
+                <input type="file" id="asrFile" accept=".mp3,.wav,.m4a,.ogg,.pcm,audio/*" hidden>
+              </div>
+              <div class="row" style="margin-top:10px">
+                <button class="btn ghost small" id="asrRecord">● 开始录音</button>
+                <span class="hint" id="asrRecHint">或从麦克风录一段（自动转成 WAV）</span>
+              </div>
+            </div>
+            <div class="card" style="margin-top:12px">
+              <div class="card-label"><span>识别结果</span><span class="counter" id="asrTook"></span></div>
+              <div id="asrResultEmpty" class="result-empty">还没有结果。上传音频或录一段，然后点开始识别。</div>
+              <div id="asrResult" class="hidden">
+                <div class="asr-text" id="asrText"></div>
+                <div class="seg-list" id="asrSegs"></div>
+                <div class="result-meta"><span id="asrMeta"></span><button class="btn ghost small" id="asrCopy">复制文本</button></div>
+              </div>
+              <div class="result-err hidden" id="asrErr"></div>
+            </div>
+          </div>
+          <div class="tts-side">
+            <div class="card">
+              <div class="card-label"><span>模型</span></div>
+              <select id="asrModel">
+                <option value="stepaudio-3-asr-max">stepaudio-3-asr-max</option>
+                <option value="stepaudio-3-asr">stepaudio-3-asr</option>
+              </select>
+            </div>
+            <div class="card">
+              <div class="card-label"><span>语言</span></div>
+              <select id="asrLang">
+                <option value="zh">中文</option>
+                <option value="en">English</option>
+                <option value="ja">日本語</option>
+                <option value="">自动检测</option>
+              </select>
+            </div>
+            <button class="btn primary block" id="asrGo">开始识别</button>
+            <div class="hint">带时间戳的结果来自 /step_plan/v1/audio/asr/sse。</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= 实时语音 ================= -->
+      <section class="view" id="view-realtime">
+        <div class="view-head">
+          <h2>StepAudio 3 实时语音</h2>
+          <p class="sub">全双工语音 · 实时流式。允许麦克风后点「开始说话」。</p>
+        </div>
+        <div class="rt-grid">
+          <div class="card">
+            <div class="card-label"><span>对话</span><span class="rt-state" id="rtState">就绪</span></div>
+            <div class="rt-log" id="rtLog">
+              <div class="rt-empty" id="rtEmpty">准备好了就开始<br>与 AI 声音开始对话。</div>
+            </div>
+            <div class="rt-controls">
+              <button class="btn primary" id="rtToggle">开始说话</button>
+              <span class="rt-state" id="rtTimer">0:00</span>
+              <button class="btn ghost small" id="rtExport">导出对话记录</button>
+            </div>
+            <div class="result-err hidden" id="rtErr"></div>
+          </div>
+          <div class="rt-side">
+            <div class="card">
+              <div class="card-label"><span>声音</span></div>
+              <select id="rtVoice"></select>
+            </div>
+            <div class="card">
+              <div class="card-label"><span>人设 / 指令</span></div>
+              <textarea id="rtInstructions" rows="4" maxlength="600">你是一个自然、友善的语音伙伴，用简短的口语中文聊天，先接住对方的话再回应。</textarea>
+            </div>
+            <div class="card">
+              <div class="hint">模型：stepaudio-3-realtime<br>WebSocket：/step_plan/v1/realtime</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= 生成 ================= -->
+      <section class="view" id="view-gen">
+        <div class="view-head">
+          <h2>StepAudio 3 生成</h2>
+          <p class="sub">把人声、音乐和音效写进同一个脚本。最多安排五个角色，一次生成一段完整音频。</p>
+        </div>
+        <div class="gen-scenes">
+          <span class="starter-label">没有思路？从这些场景开始：</span>
+          <button class="chip" data-gscene="subway">地铁站突发烟雾</button>
+          <button class="chip" data-gscene="store">雨夜便利店</button>
+          <button class="chip" data-gscene="apron">午夜机坪</button>
+        </div>
+        <div class="card" style="margin-bottom:12px">
+          <div class="card-label"><span>场景描述（选填）</span><span class="counter" id="genSceneCount">0 / 500</span></div>
+          <textarea id="genScene" rows="2" maxlength="500" placeholder="例如：夜晚的机场停机坪，一架客机正在做起飞前的地面检查…"></textarea>
+        </div>
+        <div class="gen-grid">
+          <div class="card">
+            <div class="card-label"><span>脚本</span><span class="counter" id="genScriptCount">0 / 1000</span></div>
+            <div class="script-list" id="genScripts"></div>
+            <div class="row" style="margin-top:10px">
+              <button class="btn ghost small" id="genAddLine">＋ 添加对白</button>
+              <button class="btn ghost small" id="genAddFx">＋ 添加音乐 / 音效</button>
+            </div>
+            <div class="hint" style="margin-top:8px">对白可用 ( ) 描述语气情绪；音效/BGM 用 [ ] 包起来。</div>
+          </div>
+          <div class="card">
+            <div class="card-label"><span>角色</span><span class="counter" id="genRoleCount">0 / 5</span></div>
+            <div class="role-list" id="genRoles"></div>
+            <button class="btn ghost small block" id="genAddRole" style="margin-top:10px">＋ 创建角色</button>
+            <div class="hint" style="margin-top:8px">最多 5 个角色。先在右侧创建角色，才能在左侧对白里选说话人。</div>
+          </div>
+        </div>
+        <div class="row" style="margin-top:14px">
+          <button class="btn primary" id="genGo">生成</button>
+          <span class="hint" id="genHint"></span>
+        </div>
+        <div class="card result-card">
+          <div class="card-label"><span>生成音频</span><span class="counter" id="genTook"></span></div>
+          <div class="result-empty" id="genEmpty">生成的音频会出现在这里</div>
+          <div class="result-body hidden" id="genBody">
+            <audio id="genAudio" controls></audio>
+            <div class="result-meta"><span id="genMeta"></span><a class="btn ghost small" id="genDownload" download>下载音频</a></div>
+          </div>
+          <div class="result-err hidden" id="genErr"></div>
+        </div>
+      </section>
+
+      <!-- ================= 音乐 ================= -->
+      <section class="view" id="view-music">
+        <div class="view-head">
+          <h2>StepAudio 3 音乐</h2>
+          <p class="sub">描述一首歌，听它完整地回来。从一句描述开始创作，改编已有歌曲，或把一段清唱变成完整编曲。</p>
+        </div>
+        <div class="music-wrap">
+          <div class="seg-tabs" id="musicTabs">
+            <button class="seg-tab active" data-task="song">歌曲创作</button>
+            <button class="seg-tab" data-task="cover">歌曲改编</button>
+            <button class="seg-tab" data-task="vocal">清唱配乐</button>
+          </div>
+          <div class="music-form">
+            <div class="card">
+              <div class="card-label">
+                <span>音乐描述 <span class="hint">必填</span></span>
+                <button class="btn ghost small" id="musicInspire">随机灵感</button>
+              </div>
+              <textarea id="musicCaption" rows="3" maxlength="500" placeholder="例如：雨后的城市夜景，轻快的 City Pop，女声主唱，电钢琴与复古合成器，松弛但有前进感。"></textarea>
+              <div class="row" style="margin-top:10px">
+                <label class="hint"><input type="radio" name="musicMode" value="song" checked> 歌曲</label>
+                <label class="hint"><input type="radio" name="musicMode" value="instr"> 纯音乐</label>
+                <span class="counter" id="musicCaptionCount" style="margin-left:auto">0 / 500</span>
+              </div>
+            </div>
+            <div class="card" id="musicCoverCard" hidden>
+              <div class="card-label"><span>参考歌曲</span><span class="counter" id="musicCoverMeta"></span></div>
+              <input type="file" id="musicSongFile" accept="audio/*" hidden>
+              <button class="btn ghost small" id="musicSongPick">选择参考歌曲（≤ 30MB）</button>
+              <div class="hint" style="margin-top:6px">原曲旋律会被保留，用上面的描述控制新风格和音色。</div>
+            </div>
+            <div class="card" id="musicVocalCard" hidden>
+              <div class="card-label"><span>干声（无伴奏）</span><span class="counter" id="musicVocalMeta"></span></div>
+              <input type="file" id="musicVocalFile" accept="audio/*" hidden>
+              <button class="btn ghost small" id="musicVocalPick">选择干声文件（≤ 30MB）</button>
+              <div class="hint" style="margin-top:6px">保留原声的音色，给它配一整套编曲。</div>
+            </div>
+            <details class="card lyrics-card">
+              <summary><span>歌名与歌词 <span class="hint">选填，不填由模型来写</span></span><span class="counter">⌄</span></summary>
+              <div style="margin-top:10px">
+                <div class="tag-row" id="musicTags"></div>
+                <textarea id="musicLyrics" rows="8" maxlength="4000" placeholder="[Verse 1]&#10;……"></textarea>
+              </div>
+            </details>
+            <div class="row">
+              <button class="btn primary" id="musicGo">开始创作</button>
+              <span class="hint" id="musicHint">提交后异步生成，一般 1–3 分钟。</span>
+            </div>
+            <div class="card result-card" id="musicResultCard">
+              <div class="card-label"><span>生成结果</span><span class="counter" id="musicStatus"></span></div>
+              <div class="result-empty" id="musicEmpty">还没有作品。上面写一句描述，点「开始创作」。</div>
+              <div class="result-body hidden" id="musicBody">
+                <audio id="musicAudio" controls></audio>
+                <div class="result-meta"><span id="musicMeta"></span><a class="btn ghost small" id="musicDownload" download>下载音频</a></div>
+              </div>
+              <div class="result-err hidden" id="musicErr"></div>
+            </div>
+            <div class="card">
+              <div class="card-label"><span>我的创作</span><span class="counter" id="musicHistCount"></span></div>
+              <div class="music-history" id="musicHistory"><div class="hint">还没有作品，去创作第一首吧。</div></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= 声音库 ================= -->
+      <section class="view" id="view-voices">
+        <div class="view-head">
+          <h2>声音库</h2>
+          <p class="sub">可用预置声音。点「复制 ID」拿到音色 ID，在语音合成 / 实时语音的请求里传 voice。</p>
+        </div>
+        <div class="voices-grid" id="voicesGrid"></div>
+        <div class="hint" style="margin-top:12px">我的声音：声音克隆要 create-voice 接口，Step Plan 目前没有开放这条路径。</div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<dialog id="voiceDialog">
+  <div class="dlg-head"><h3>选择声音</h3><button class="btn ghost small" id="voiceDialogClose">关闭</button></div>
+  <div class="dlg-body"><div class="voice-grid" id="voiceGrid"></div></div>
+</dialog>
+
+<div class="toast" id="toast"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

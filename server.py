@@ -1,0 +1,386 @@
+#!/usr/bin/env python3
+"""StepAudio Studio — 本地版 StepAudio Playground（走 Step Plan 套餐额度）。
+
+只依赖 Python 标准库（3.9+）。所有模型请求由本进程加上 STEPFUN_API_KEY 后
+转发到 api.stepfun.com/step_plan/v1。
+
+Key 读取顺序：
+  1. 环境变量 STEPFUN_API_KEY / STEP_API_KEY
+  2. ~/.hermes/.env 里的 STEPFUN_API_KEY
+  3. 本目录 .env
+
+可选认证（外网暴露时启用）：
+  STEPAUDIO_AUTH=user:pass                      直接给账号口令
+  STEPAUDIO_AUTH_USER + STEPAUDIO_AUTH_PASS_ENV 口令变量名，从 ~/.hermes/.env 读
+  两者都不配 → 不启用认证。启用后除 /api/health 外全部要求 HTTP Basic。
+
+用法：
+    python3 server.py                       # 默认 127.0.0.1:8188
+    python3 server.py --host 0.0.0.0        # 给 Lucky 反代用（外网入口 18996）
+    python3 server.py --port 9000
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import mimetypes
+import os
+import re
+import secrets
+import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+STATIC = ROOT / "static"
+
+API_BASE = "https://api.stepfun.com/step_plan/v1"
+REALTIME_WS = "wss://api.stepfun.com/step_plan/v1/realtime"
+REALTIME_MODEL = "stepaudio-3-realtime"
+REALTIME_VOICES = [
+    "elegantgentle-female",
+    "magnetic-voiced-male",
+    "lively-girl",
+    "livelybreezy-female",
+    "soft-spoken-gentleman",
+    "vibrant-youth",
+]
+MAX_BODY = 64 * 1024 * 1024  # 音频上传上限（base64 后）
+
+
+def _load_key() -> str:
+    for name in ("STEPFUN_API_KEY", "STEP_API_KEY"):
+        v = os.environ.get(name, "").strip()
+        if v:
+            return v
+    for path in (Path.home() / ".hermes" / ".env", ROOT / ".env"):
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            m = re.match(
+                r"\s*(?:export\s+)?(STEPFUN_API_KEY|STEP_API_KEY)\s*=\s*(.+?)\s*$", line
+            )
+            if m:
+                return m.group(2).strip().strip('"').strip("'")
+    return ""
+
+
+KEY = _load_key()
+
+
+# ---------------------------------------------------------------- auth (外网暴露时启用)
+# 优先级：STEPAUDIO_AUTH=user:pass → STEPAUDIO_AUTH_USER + STEPAUDIO_AUTH_PASS_ENV（指向 ~/.hermes/.env 里的变量名）。
+# 两者都没有 → 不启用认证（本机 127.0.0.1 直接访问时的默认状态）。
+AUTH_USER = os.environ.get("STEPAUDIO_AUTH_USER", "admin")
+
+
+def _read_env_var(name: str) -> str:
+    try:
+        for line in (Path.home() / ".hermes" / ".env").read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = line.strip()
+            if line.startswith(name + "="):
+                return line.split("=", 1)[1].strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return ""
+
+
+def _resolve_auth() -> str:
+    raw = os.environ.get("STEPAUDIO_AUTH", "").strip()
+    if raw:
+        return raw
+    env_name = os.environ.get("STEPAUDIO_AUTH_PASS_ENV", "").strip()
+    if env_name:
+        pw = _read_env_var(env_name)
+        if pw:
+            return f"{AUTH_USER}:{pw}"
+    return ""
+
+
+AUTH = _resolve_auth()
+
+
+# ---------------------------------------------------------------- upstream
+
+
+def _upstream(method, path, body=None, content_type=None, timeout=180, accept=None):
+    """Call api.stepfun.com/step_plan/v1. Returns (status, content_type, bytes)."""
+    req = urllib.request.Request(API_BASE + path, data=body, method=method)
+    req.add_header("Authorization", "Bearer " + KEY)
+    if body is not None:
+        req.add_header("Content-Type", content_type or "application/json; charset=utf-8")
+    if accept:
+        req.add_header("Accept", accept)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return (
+                resp.status,
+                resp.headers.get("Content-Type", "application/octet-stream"),
+                resp.read(),
+            )
+    except urllib.error.HTTPError as e:
+        body_bytes = e.read() if e.fp else b""
+        ct = e.headers.get("Content-Type", "application/json") if e.headers else "application/json"
+        return e.code, ct, body_bytes
+    except Exception as e:  # noqa: BLE001 — surface as a JSON error for the page
+        return 502, "application/json", json.dumps(
+            {"error": {"message": "无法连接 StepFun：%s" % e}}
+        ).encode("utf-8")
+
+
+def _asr_sse(payload: dict) -> dict:
+    """POST /audio/asr/sse 并聚合 SSE 事件为 {text, segments, usage}。"""
+    req = urllib.request.Request(
+        API_BASE + "/audio/asr/sse",
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        method="POST",
+    )
+    req.add_header("Authorization", "Bearer " + KEY)
+    req.add_header("Content-Type", "application/json")
+    req.add_header("Accept", "text/event-stream")
+
+    text = ""
+    segments = []  # [{"start_ms": int, "text": str}]
+    usage = None
+    error = None
+    try:
+        with urllib.request.urlopen(req, timeout=300) as resp:
+            for raw in resp:
+                line = raw.decode("utf-8", "ignore").strip()
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if not data or data == "[DONE]":
+                    continue
+                try:
+                    ev = json.loads(data)
+                except json.JSONDecodeError:
+                    continue
+                etype = ev.get("type")
+                if etype == "transcript.text.delta":
+                    delta = ev.get("delta") or ""
+                    if delta:
+                        text += delta
+                        start = ev.get("start_time")
+                        if segments and start is not None and segments[-1].get("start_ms") is not None:
+                            # 同一口气的碎字并成一条（间隔 < 800ms）
+                            if start - segments[-1]["start_ms"] < 1500:
+                                segments[-1]["text"] += delta
+                            else:
+                                segments.append({"start_ms": start, "text": delta})
+                        else:
+                            segments.append(
+                                {"start_ms": start if start is not None else None, "text": delta}
+                            )
+                elif etype == "transcript.text.done":
+                    text = ev.get("text") or text
+                    usage = ev.get("usage")
+                elif etype == "error":
+                    error = ev.get("error") or ev
+    except urllib.error.HTTPError as e:
+        body = e.read() if e.fp else b""
+        return {"error": {"status": e.code, "message": body.decode("utf-8", "ignore")[:1500]}}
+    except Exception as e:  # noqa: BLE001
+        return {"error": {"message": "ASR 流式请求失败：%s" % e}}
+
+    if error:
+        return {"error": error}
+    return {"text": text, "segments": segments, "usage": usage}
+
+
+# ---------------------------------------------------------------- handler
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "StepAudioStudio/1.0"
+
+    def log_message(self, fmt, *args):  # quieter, structured-ish
+        sys.stderr.write("[%s] %s\n" % (time.strftime("%H:%M:%S"), fmt % args))
+
+    # ---------- helpers
+
+    def _send(self, status, content_type, body):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _json(self, status, obj):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self._send(status, "application/json; charset=utf-8", body)
+
+    def _read_body(self):
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = 0
+        if n > MAX_BODY:
+            return None
+        return self.rfile.read(n) if n else b""
+
+    def _auth_guard(self) -> bool:
+        """True = 放行。配了认证时，除 /api/health 外所有路径都要 HTTP Basic。"""
+        if not AUTH:
+            return True
+        header = self.headers.get("Authorization", "")
+        if header.startswith("Basic "):
+            try:
+                raw = base64.b64decode(header[6:].strip(), validate=True).decode("utf-8")
+                user, sep, pw = raw.partition(":")
+                want_user, _, want_pw = AUTH.partition(":")
+                if sep and secrets.compare_digest(user.encode("utf-8"), want_user.encode("utf-8")) \
+                        and secrets.compare_digest(pw.encode("utf-8"), want_pw.encode("utf-8")):
+                    return True
+            except Exception:
+                pass
+        body = json.dumps({"error": {"message": "auth required"}}).encode("utf-8")
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="StepAudio Studio"')
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+        return False
+
+    def _serve_static(self, path):
+        rel = path.lstrip("/")
+        if rel.startswith("static/"):
+            rel = rel[len("static/"):]
+        candidate = (STATIC / rel).resolve()
+        try:
+            candidate.relative_to(STATIC.resolve())
+        except ValueError:
+            return self._json(404, {"error": {"message": "not found"}})
+        if not candidate.is_file():
+            return self._json(404, {"error": {"message": "not found"}})
+        ctype = mimetypes.guess_type(candidate.name)[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
+            ctype += "; charset=utf-8"
+        self._send(200, ctype, candidate.read_bytes())
+
+    # ---------- GET
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if path != "/api/health" and not self._auth_guard():
+            return
+        if path in ("/", "/index.html"):
+            return self._serve_static("index.html")
+        if path.startswith("/static/"):
+            return self._serve_static(path)
+        if path == "/favicon.ico":
+            return self._send(204, "image/x-icon", b"")
+        if path == "/api/health":
+            return self._json(
+                200,
+                {
+                    "ok": True,
+                    "key_configured": bool(KEY),
+                    "key_tail": KEY[-4:] if KEY else "",
+                    "base": API_BASE,
+                    "realtime_model": REALTIME_MODEL,
+                    "time": datetime.now().isoformat(timespec="seconds"),
+                },
+            )
+        if path == "/api/realtime/session":
+            if not KEY:
+                return self._json(500, {"error": {"message": "缺少 STEPFUN_API_KEY"}})
+            return self._json(
+                200,
+                {
+                    "url": "%s?model=%s" % (REALTIME_WS, REALTIME_MODEL),
+                    # 浏览器 WebSocket 不能带 Authorization 头，StepFun 走 OpenAI 风格的子协议认证
+                    "protocols": ["realtime", "openai-insecure-api-key." + KEY],
+                    "model": REALTIME_MODEL,
+                    "voices": REALTIME_VOICES,
+                },
+            )
+        return self._json(404, {"error": {"message": "not found"}})
+
+    # ---------- POST
+
+    def do_POST(self):
+        path = self.path.split("?", 1)[0]
+        raw = self._read_body()
+        if raw is None:
+            return self._json(413, {"error": {"message": "请求体过大（限 64MB）"}})
+        if not self._auth_guard():
+            return
+
+        if path == "/api/tts":
+            return self._forward_json(raw, "/audio/speech")
+        if path == "/api/gen":
+            return self._forward_json(raw, "/audio/generate")
+        if path == "/api/music/submit":
+            return self._forward_json(raw, "/audio/music/submit", timeout=60)
+        if path == "/api/music/query":
+            return self._forward_json(raw, "/audio/music/query", timeout=60)
+        if path == "/api/chat":
+            return self._forward_json(raw, "/chat/completions")
+        if path == "/api/asr":
+            ctype = self.headers.get("Content-Type", "")
+            status, rct, body = _upstream(
+                "POST", "/audio/transcriptions", body=raw, content_type=ctype, timeout=300
+            )
+            return self._send(status, rct, body)
+        if path == "/api/asr/sse":
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                return self._json(400, {"error": {"message": "JSON 解析失败"}})
+            result = _asr_sse(payload)
+            if "error" in result:
+                return self._json(502, result)
+            return self._json(200, result)
+        return self._json(404, {"error": {"message": "not found"}})
+
+    def _forward_json(self, raw, upstream_path, timeout=180):
+        if not raw:
+            return self._json(400, {"error": {"message": "空请求体"}})
+        try:
+            json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return self._json(400, {"error": {"message": "JSON 解析失败"}})
+        status, rct, body = _upstream(
+            "POST", upstream_path, body=raw, content_type="application/json; charset=utf-8",
+            timeout=timeout,
+        )
+        self._send(status, rct, body)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8188)
+    args = ap.parse_args()
+
+    if not KEY:
+        print(
+            "!! 未找到 STEPFUN_API_KEY（环境变量或 ~/.hermes/.env）— 页面能开，但无法调用模型。",
+            file=sys.stderr,
+        )
+    httpd = ThreadingHTTPServer((args.host, args.port), Handler)
+    print("StepAudio Studio → http://%s:%d  (key …%s)" % (args.host, args.port, KEY[-4:] if KEY else "----"))
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\nbye")
+
+
+if __name__ == "__main__":
+    main()
