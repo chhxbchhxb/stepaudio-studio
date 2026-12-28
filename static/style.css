@@ -279,6 +279,9 @@ dialog::backdrop { background: rgba(25, 21, 17, .35); }
 .mh-item { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: #fffefb; }
 .mh-item .mh-cap { font-size: 13px; margin-bottom: 6px; }
 .mh-item audio { width: 100%; height: 34px; }
+.lyrics-out { margin-top: 8px; font-size: 12.5px; color: var(--ink-2); }
+.lyrics-out summary { cursor: pointer; color: var(--muted); }
+.lyrics-out pre { white-space: pre-wrap; word-break: break-word; margin: 8px 0 0; font-family: inherit; line-height: 1.7; }
 
 /* ---------- voices ---------- */
 .voices-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; max-width: 900px; }

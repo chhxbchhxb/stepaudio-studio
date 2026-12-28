@@ -993,7 +993,29 @@ let musicTask = 'song';
 let musicCoverB64 = null;
 let musicVocalB64 = null;
 let musicPolling = false;
-const musicHistory = [];
+let musicHistory = [];  // 服务端「我的创作」库（/api/music/library，落盘 data/music/）
+
+async function loadMusicLibrary() {
+  try {
+    const res = await fetch('/api/music/library');
+    if (!res.ok) return;
+    const data = await res.json();
+    musicHistory = data.items || [];
+    updateMusicHist();
+  } catch (_) { /* 离线时保留现有列表 */ }
+}
+
+function showMusicLyrics(text) {
+  const box = $('#musicLyricsBox');
+  if (!box) return;
+  const t = (text || '').trim();
+  if (t) {
+    $('#musicLyricsText').textContent = t;
+    box.classList.remove('hidden');
+  } else {
+    box.classList.add('hidden');
+  }
+}
 
 function musicShowTask() {
   const isCover = musicTask === 'cover';
@@ -1017,18 +1039,27 @@ function updateMusicHist() {
     return;
   }
   $('#musicHistCount').textContent = musicHistory.length + ' 首';
-  musicHistory.forEach((h, i) => {
+  musicHistory.forEach((h) => {
+    const url = `/api/music/library/${encodeURIComponent(h.id)}`;
+    const title = h.title || '未命名';
     const item = document.createElement('div');
     item.className = 'mh-item';
-    item.innerHTML = `<div class="mh-cap">${escHtml(h.caption.slice(0, 80))}</div>
-      <audio controls src="${h.url}"></audio>
-      <div class="result-meta"><span>${escHtml(h.meta)}</span>
-        <a class="btn ghost small" href="${h.url}" download="${escHtml(h.filename)}">下载</a></div>`;
+    item.innerHTML = `<div class="mh-cap"><b>${escHtml(title)}</b> · ${escHtml((h.caption || '').slice(0, 60))}</div>
+      <audio controls preload="none" src="${url}"></audio>
+      <div class="result-meta"><span>${escHtml(fmtBytes(h.size || 0))} · ${escHtml((h.format || 'mp3').toUpperCase())}</span>
+        <a class="btn ghost small" href="${url}" download="${escAttr(title)}.${escAttr(h.format || 'mp3')}">下载</a></div>`;
+    if (h.lyrics) {
+      const det = document.createElement('details');
+      det.className = 'lyrics-out';
+      det.innerHTML = `<summary>歌词</summary><pre>${escHtml(h.lyrics)}</pre>`;
+      item.appendChild(det);
+    }
     wrap.appendChild(item);
   });
 }
 
 function initMusic() {
+  loadMusicLibrary();
   $$('#musicTabs .seg-tab').forEach((t) => t.addEventListener('click', () => {
     musicTask = t.dataset.task;
     musicShowTask();
@@ -1130,11 +1161,13 @@ function initMusic() {
           const blob = new Blob([bytes], { type: 'audio/mpeg' });
           const secs = Math.round((Date.now() - t0) / 1000);
           $('#musicStatus').textContent = `完成 · ${secs}s`;
-          const filename = `music-${Date.now()}.mp3`;
-          showAudio('music', blob, `${cap.slice(0, 47)} · ${fmtBytes(blob.size)} · ${secs}s`, filename);
-          const url = URL.createObjectURL(blob);
-          musicHistory.unshift({ caption: cap, url, filename, meta: fmtBytes(blob.size) + ' · ' + secs + 's' });
-          updateMusicHist();
+          const title = qd.title || '未命名';
+          const lyricsOut = qd.rewritten_lyrics || qd.lyrics || '';
+          const filename = `${title}.mp3`;
+          showAudio('music', blob, `《${title}》 · ${cap.slice(0, 40)} · ${fmtBytes(blob.size)} · ${secs}s`, filename);
+          showMusicLyrics(lyricsOut);
+          // 服务端已落盘（saved_id）；刷新「我的创作」即可持久化
+          if (qd.saved_id) await loadMusicLibrary();
           break;
         }
         if (qd.status === 'FAILED') throw new Error(errText(qd.error || qd));

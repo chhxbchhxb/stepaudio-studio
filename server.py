@@ -51,6 +51,7 @@ REALTIME_VOICES = [
     "vibrant-youth",
 ]
 MAX_BODY = 64 * 1024 * 1024  # 音频上传上限（base64 后）
+DATA_DIR = ROOT / "data" / "music"  # 「我的创作」落盘目录（.gitignore 已排除）
 
 
 def _load_key() -> str:
@@ -195,6 +196,92 @@ def _asr_sse(payload: dict) -> dict:
     return {"text": text, "segments": segments, "usage": usage}
 
 
+def _music_library():
+    """列出 data/music 下已保存歌曲的元数据（新 → 旧）。"""
+    items = []
+    if DATA_DIR.is_dir():
+        for mp in DATA_DIR.glob("*.json"):
+            try:
+                items.append(json.loads(mp.read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                continue
+    items.sort(key=lambda x: x.get("created", 0), reverse=True)
+    return items
+
+
+def _music_autotitle(caption, lyrics):
+    """用文本模型给歌起个短名；失败返回空串。"""
+    prompt = (
+        "根据下面的音乐描述和歌词，给这首歌起一个简短的中文歌名（不超过 12 个字）。"
+        "只输出歌名本身，不要书名号、引号或任何解释。\n\n"
+        "描述：" + (caption or "")[:300] + "\n"
+        "歌词：\n" + (lyrics or "")[:1200]
+    )
+    payload = {
+        "model": "step-3.5-flash",
+        "messages": [{"role": "user", "content": prompt}],
+        "max_tokens": 1000,  # 该模型先输出 reasoning，300 会把正文挤没
+        "temperature": 0.8,
+    }
+    for _ in range(2):
+        status, _, body = _upstream(
+            "POST", "/chat/completions",
+            body=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            content_type="application/json; charset=utf-8", timeout=60,
+        )
+        if status != 200:
+            continue
+        try:
+            d = json.loads(body.decode("utf-8"))
+            content = (((d.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+        except (ValueError, UnicodeDecodeError, AttributeError, IndexError):
+            continue
+        if not content:
+            continue
+        line = content.splitlines()[0].strip()
+        for ch in "《》\"'“”‘’「」":
+            line = line.strip(ch)
+        if line.strip():
+            return line.strip()[:30]
+    return ""
+
+
+def _music_save(task_id, q):
+    """把 SUCCESS 的音乐结果落盘到 data/music/（音频 + meta json），返回 meta。"""
+    mid = re.sub(r"[^A-Za-z0-9_-]", "", str(task_id or ""))[:64]
+    if not mid or not q.get("audio"):
+        return None
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    fmt = str(q.get("response_format") or "mp3").lower()
+    if fmt not in ("mp3", "wav", "flac", "opus", "pcm"):
+        fmt = "mp3"
+    audio = base64.b64decode(q["audio"])
+    (DATA_DIR / (mid + "." + fmt)).write_bytes(audio)
+    meta_path = DATA_DIR / (mid + ".json")
+    meta = {}
+    if meta_path.is_file():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            meta = {}
+    meta.update(
+        {
+            "id": mid,
+            "title": meta.get("title") or "",
+            "caption": q.get("caption") or "",
+            "rewritten_caption": q.get("rewritten_caption") or "",
+            "lyrics": q.get("rewritten_lyrics") or q.get("lyrics") or "",
+            "task": q.get("task") or "",
+            "format": fmt,
+            "size": len(audio),
+            "sample_rate": q.get("sample_rate"),
+            "created": meta.get("created") or int(time.time()),
+        }
+    )
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    return meta
+
+
 # ---------------------------------------------------------------- handler
 
 
@@ -310,9 +397,25 @@ class Handler(BaseHTTPRequestHandler):
                     "voices": REALTIME_VOICES,
                 },
             )
+        if path == "/api/music/library":
+            return self._json(200, {"items": _music_library()})
+        if path.startswith("/api/music/library/"):
+            mid = path[len("/api/music/library/"):]
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", mid):
+                return self._json(404, {"error": {"message": "not found"}})
+            mp = DATA_DIR / (mid + ".json")
+            if not mp.is_file():
+                return self._json(404, {"error": {"message": "not found"}})
+            try:
+                meta = json.loads(mp.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return self._json(404, {"error": {"message": "not found"}})
+            ap = DATA_DIR / (mid + "." + str(meta.get("format") or "mp3"))
+            if not ap.is_file():
+                return self._json(404, {"error": {"message": "not found"}})
+            ctype = mimetypes.guess_type(ap.name)[0] or "audio/mpeg"
+            return self._send(200, ctype, ap.read_bytes())
         return self._json(404, {"error": {"message": "not found"}})
-
-    # ---------- POST
 
     def do_POST(self):
         path = self.path.split("?", 1)[0]
@@ -329,7 +432,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/music/submit":
             return self._forward_json(raw, "/audio/music/submit", timeout=60)
         if path == "/api/music/query":
-            return self._forward_json(raw, "/audio/music/query", timeout=60)
+            return self._music_query(raw)
         if path == "/api/chat":
             return self._forward_json(raw, "/chat/completions")
         if path == "/api/asr":
@@ -348,6 +451,43 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(502, result)
             return self._json(200, result)
         return self._json(404, {"error": {"message": "not found"}})
+
+    def _music_query(self, raw):
+        """转发 /audio/music/query；SUCCESS 时落盘 + 自动起歌名，响应里带上 title/id。"""
+        if not raw:
+            return self._json(400, {"error": {"message": "空请求体"}})
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return self._json(400, {"error": {"message": "JSON 解析失败"}})
+        status, rct, body = _upstream(
+            "POST", "/audio/music/query", body=raw,
+            content_type="application/json; charset=utf-8", timeout=60,
+        )
+        if status == 200:
+            try:
+                q = json.loads(body.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                q = None
+            if isinstance(q, dict) and q.get("status") == "SUCCESS" and q.get("audio"):
+                try:
+                    meta = _music_save(payload.get("task_id"), q)
+                except Exception as e:  # noqa: BLE001 — 落盘失败不影响播放
+                    meta = None
+                    sys.stderr.write("[music] save failed: %s\n" % e)
+                if meta is not None:
+                    if not meta.get("title"):
+                        meta["title"] = _music_autotitle(meta.get("caption"), meta.get("lyrics"))
+                        mp = DATA_DIR / (meta["id"] + ".json")
+                        try:
+                            mp.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+                        except OSError:
+                            pass
+                    q["title"] = meta.get("title") or ""
+                    q["saved_id"] = meta["id"]
+                    body = json.dumps(q, ensure_ascii=False).encode("utf-8")
+                    rct = "application/json; charset=utf-8"
+        self._send(status, rct, body)
 
     def _forward_json(self, raw, upstream_path, timeout=180):
         if not raw:
