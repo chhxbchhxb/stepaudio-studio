@@ -26,6 +26,7 @@ import base64
 import json
 import mimetypes
 import os
+import random
 import re
 import secrets
 import sys
@@ -297,6 +298,51 @@ def _music_write_lyrics(caption, topic):
     return None
 
 
+MUSIC_IDEA_SEEDS = [
+    "雨后的城市夜景", "深夜的便利店", "海边清晨", "老城区的午后", "霓虹夜市",
+    "山顶的日落", "旧书店的角落", "雪夜里的列车", "夏夜的阳台", "加班的写字楼",
+    "校园操场", "异乡的车站", "海边公路", "山间小屋", "秋天的梧桐道",
+]
+
+
+def _music_idea():
+    """用文本模型写一条音乐描述（随机灵感）；失败返回 None。"""
+    prompt = (
+        "你是音乐制作人。写一条给 AI 音乐生成器的中文音乐描述（一段话，不分行，60–140 字），"
+        "要包含：流派风格、人声类型（男声/女声/纯音乐）、主要乐器、氛围与节奏，可带调式或 BPM。"
+        "只输出描述本身，不要引号、书名号、解释或代码块。\n"
+        "这次请围绕这个场景：" + random.choice(MUSIC_IDEA_SEEDS)
+    )
+    payload = {
+        "model": "step-3.7-flash",
+        "messages": [{"role": "user", "content": prompt}],
+        "max_tokens": 800,
+        "temperature": 1.0,
+        "reasoning_effort": "low",
+    }
+    for _ in range(2):
+        status, _, body = _upstream(
+            "POST", "/chat/completions",
+            body=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            content_type="application/json; charset=utf-8", timeout=60,
+        )
+        if status != 200:
+            continue
+        try:
+            d = json.loads(body.decode("utf-8"))
+            content = (((d.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+        except (ValueError, UnicodeDecodeError, AttributeError, IndexError):
+            continue
+        if not content:
+            continue
+        content = re.sub(r"^```[a-zA-Z]*\s*", "", content)
+        content = re.sub(r"\s*```$", "", content).strip()
+        content = re.sub(r"\s+", " ", content).strip("《》\"'“”‘’「」")
+        if content:
+            return content[:400]
+    return None
+
+
 def _music_save(task_id, q):
     """把 SUCCESS 的音乐结果落盘到 data/music/（音频 + meta json），返回 meta。"""
     mid = re.sub(r"[^A-Za-z0-9_-]", "", str(task_id or ""))[:64]
@@ -492,6 +538,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._music_query(raw)
         if path == "/api/music/lyrics":
             return self._music_lyrics(raw)
+        if path == "/api/music/idea":
+            idea = _music_idea()
+            if idea is None:
+                return self._json(502, {"error": {"message": "灵感生成失败：模型没有返回内容"}})
+            return self._json(200, {"idea": idea})
         if path == "/api/chat":
             return self._forward_json(raw, "/chat/completions")
         if path == "/api/asr":

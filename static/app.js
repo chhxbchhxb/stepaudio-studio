@@ -1237,9 +1237,23 @@ function initMusic() {
     $('#musicCaptionCount').textContent = caption.value.length + ' / 500';
   });
 
-  $('#musicInspire').addEventListener('click', () => {
-    caption.value = MUSIC_IDEAS[Math.floor(Math.random() * MUSIC_IDEAS.length)];
-    $('#musicCaptionCount').textContent = caption.value.length + ' / 500';
+  $('#musicInspire').addEventListener('click', async () => {
+    const btn = $('#musicInspire');
+    if (btn.disabled) return;
+    setBusy(btn, true, '想灵感…');
+    try {
+      const res = await postJSON('/api/music/idea', {});
+      const d = await res.json();
+      if (!res.ok || !d.idea) throw new Error(errText(d));
+      caption.value = d.idea.slice(0, 500);
+      toast('AI 灵感来啦');
+    } catch (e) {
+      caption.value = MUSIC_IDEAS[Math.floor(Math.random() * MUSIC_IDEAS.length)];
+      toast('AI 灵感失败，先用本地灵感');
+    } finally {
+      setBusy(btn, false);
+      $('#musicCaptionCount').textContent = caption.value.length + ' / 500';
+    }
   });
 
   const topicEl = $('#musicLyricsTopic');
