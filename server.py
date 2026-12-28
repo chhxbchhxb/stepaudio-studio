@@ -305,26 +305,20 @@ MUSIC_IDEA_SEEDS = [
 ]
 
 
-def _music_idea():
-    """用文本模型写一条音乐描述（随机灵感）；失败返回 None。"""
-    prompt = (
-        "你是音乐制作人。写一条给 AI 音乐生成器的中文音乐描述（一段话，不分行，60–140 字），"
-        "要包含：流派风格、人声类型（男声/女声/纯音乐）、主要乐器、氛围与节奏，可带调式或 BPM。"
-        "只输出描述本身，不要引号、书名号、解释或代码块。\n"
-        "这次请围绕这个场景：" + random.choice(MUSIC_IDEA_SEEDS)
-    )
+def _chat_text(prompt, max_tokens=800, temperature=0.9, timeout=60):
+    """POST /chat/completions（step-3.7-flash），返回清理后的纯文本；失败返回 None。"""
     payload = {
         "model": "step-3.7-flash",
         "messages": [{"role": "user", "content": prompt}],
-        "max_tokens": 800,
-        "temperature": 1.0,
+        "max_tokens": max_tokens,
+        "temperature": temperature,
         "reasoning_effort": "low",
     }
     for _ in range(2):
         status, _, body = _upstream(
             "POST", "/chat/completions",
             body=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            content_type="application/json; charset=utf-8", timeout=60,
+            content_type="application/json; charset=utf-8", timeout=timeout,
         )
         if status != 200:
             continue
@@ -339,8 +333,33 @@ def _music_idea():
         content = re.sub(r"\s*```$", "", content).strip()
         content = re.sub(r"\s+", " ", content).strip("《》\"'“”‘’「」")
         if content:
-            return content[:400]
+            return content
     return None
+
+
+def _music_idea():
+    """用文本模型写一条音乐描述（随机灵感）；失败返回 None。"""
+    prompt = (
+        "你是音乐制作人。写一条给 AI 音乐生成器的中文音乐描述（一段话，不分行，60–140 字），"
+        "要包含：流派风格、人声类型（男声/女声/纯音乐）、主要乐器、氛围与节奏，可带调式或 BPM。"
+        "只输出描述本身，不要引号、书名号、解释或代码块。\n"
+        "这次请围绕这个场景：" + random.choice(MUSIC_IDEA_SEEDS)
+    )
+    text = _chat_text(prompt, temperature=1.0)
+    return text[:400] if text else None
+
+
+def _music_optimize(caption):
+    """把用户自己写的音乐描述改写成更适合音乐生成的版本；失败返回 None。"""
+    prompt = (
+        "你是 AI 音乐生成提示词专家。把下面这条音乐描述改写成更适合 AI 音乐生成器的中文描述"
+        "（一段话，不分行，60–160 字）：保留用户原意与关键元素，补齐流派风格、人声类型"
+        "（男声/女声/纯音乐）、主要乐器、氛围与节奏，可带调式或 BPM。"
+        "只输出改写后的描述，不要引号、书名号、解释或代码块。\n\n"
+        "原描述：" + caption[:500]
+    )
+    text = _chat_text(prompt, temperature=0.7)
+    return text[:400] if text else None
 
 
 def _music_save(task_id, q):
@@ -543,6 +562,18 @@ class Handler(BaseHTTPRequestHandler):
             if idea is None:
                 return self._json(502, {"error": {"message": "灵感生成失败：模型没有返回内容"}})
             return self._json(200, {"idea": idea})
+        if path == "/api/music/optimize":
+            try:
+                payload = json.loads(raw.decode("utf-8")) if raw else {}
+            except (ValueError, UnicodeDecodeError):
+                return self._json(400, {"error": {"message": "JSON 解析失败"}})
+            caption = str(payload.get("caption") or "").strip()
+            if not caption:
+                return self._json(400, {"error": {"message": "先写点描述，AI 帮你优化"}})
+            out = _music_optimize(caption)
+            if out is None:
+                return self._json(502, {"error": {"message": "优化失败：模型没有返回内容"}})
+            return self._json(200, {"caption": out})
         if path == "/api/chat":
             return self._forward_json(raw, "/chat/completions")
         if path == "/api/asr":

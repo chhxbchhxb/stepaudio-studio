@@ -1256,6 +1256,26 @@ function initMusic() {
     }
   });
 
+  $('#musicOptimize').addEventListener('click', async () => {
+    const btn = $('#musicOptimize');
+    if (btn.disabled) return;
+    const cur = caption.value.trim();
+    if (!cur) return toast('先写点描述，AI 帮你优化');
+    setBusy(btn, true, '优化中…');
+    try {
+      const res = await postJSON('/api/music/optimize', { caption: cur });
+      const d = await res.json();
+      if (!res.ok || !d.caption) throw new Error(errText(d));
+      caption.value = d.caption.slice(0, 500);
+      toast('描述已优化');
+    } catch (e) {
+      toast('优化失败：' + e.message);
+    } finally {
+      setBusy(btn, false);
+      $('#musicCaptionCount').textContent = caption.value.length + ' / 500';
+    }
+  });
+
   const topicEl = $('#musicLyricsTopic');
   if (topicEl) topicEl.setAttribute(ATTR, '主题（选填，如：凌晨便利店偶遇初恋）');
   $('#musicWriteLyrics').addEventListener('click', async () => {

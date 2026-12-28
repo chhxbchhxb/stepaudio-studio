@@ -48,6 +48,7 @@ Key 读取顺序：环境变量 `STEPFUN_API_KEY` / `STEP_API_KEY` → 本目录
   没填歌名/歌词时：歌词用 `rewritten_lyrics`，歌名由 `step-3.5-flash` 根据歌词自动起（`/api/music/library` 列表 + `/api/music/library/<id>` 音频 + `DELETE /api/music/library/<id>` 删除，音频一起删）。
   「AI 写词」按钮走 `POST /api/music/lyrics`（`step-3.7-flash`，`reasoning_effort: low`）按描述/主题写一版歌词；
   「随机灵感」走 `POST /api/music/idea`（`step-3.7-flash`）现写一条音乐描述，失败回退本地 7 条；
+  「AI 优化」走 `POST /api/music/optimize` 把你自己写的描述改写成更适合音乐生成的版本；
   提交后的 task_id 存在 localStorage，刷新页面会接着轮询（15 分钟内有效）。
 - **额度**：顶栏的「额度」pill 来自 `GET /api/usage`（转发 `GET /step_plan/v1/usage`），点击可刷新。
 - **ASR 时间戳**来自 SSE 的 `transcript.text.delta`（`start_time`/`end_time`，ms），服务端聚合后返回。
