@@ -43,7 +43,7 @@ Key 读取顺序：环境变量 `STEPFUN_API_KEY` / `STEP_API_KEY` → 本目录
   所以 `/api/realtime/session` 会把 key 交给页面（仅同源、经认证的请求拿得到；对外部署时认证层不能关）。
   麦克风 24 kHz PCM16，播放 `response.audio.delta`（24 kHz PCM16）。
 - **声音克隆**没做：`create-voice` 不在 Step Plan 公告的接口清单里。
-- **音乐**是异步长任务：提交 → 每 4 秒轮询 → `SUCCESS` 返回 base64 `audio`，一般 1–3 分钟。
+- **音乐**是异步长任务：提交 → 每 5 秒轮询（查询抖动自动重试）→ `SUCCESS` 返回 base64 `audio`，一般 1–3 分钟。
   `SUCCESS` 时服务端把音频和元数据落盘到 `data/music/`（gitignored），刷新页面后「我的创作」仍在；
   没填歌名/歌词时：歌词用 `rewritten_lyrics`，歌名由 `step-3.5-flash` 根据歌词自动起（`/api/music/library` 列表 + `/api/music/library/<id>` 音频）。
 - **ASR 时间戳**来自 SSE 的 `transcript.text.delta`（`start_time`/`end_time`，ms），服务端聚合后返回。
