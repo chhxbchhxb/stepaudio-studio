@@ -265,6 +265,9 @@ def _music_save(task_id, q):
     audio = base64.b64decode(q["audio"])
     (DATA_DIR / (mid + "." + fmt)).write_bytes(audio)
     meta_path = DATA_DIR / (mid + ".json")
+    lyrics = _unescape_lyrics(q.get("rewritten_lyrics") or q.get("lyrics") or "")
+    if re.sub(r"\[[^\]]*\]", "", lyrics).strip() == "":
+        lyrics = ""  # 纯音乐只有 [Instrumental] 占位
     meta = {}
     if meta_path.is_file():
         try:
@@ -277,7 +280,7 @@ def _music_save(task_id, q):
             "title": meta.get("title") or "",
             "caption": q.get("caption") or "",
             "rewritten_caption": q.get("rewritten_caption") or "",
-            "lyrics": _unescape_lyrics(q.get("rewritten_lyrics") or q.get("lyrics") or ""),
+            "lyrics": lyrics,
             "task": q.get("task") or "",
             "format": fmt,
             "size": len(audio),
@@ -469,7 +472,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(400, {"error": {"message": "JSON 解析失败"}})
         status, rct, body = _upstream(
             "POST", "/audio/music/query", body=raw,
-            content_type="application/json; charset=utf-8", timeout=60,
+            content_type="application/json; charset=utf-8", timeout=30,
         )
         if status == 200:
             try:
