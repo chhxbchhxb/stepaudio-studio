@@ -505,6 +505,35 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, result)
         return self._json(404, {"error": {"message": "not found"}})
 
+    def do_DELETE(self):
+        path = self.path.split("?", 1)[0]
+        if not self._auth_guard():
+            return
+        if path.startswith("/api/music/library/"):
+            mid = path[len("/api/music/library/"):]
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", mid):
+                return self._json(404, {"error": {"message": "not found"}})
+            mp = DATA_DIR / (mid + ".json")
+            if not mp.is_file():
+                return self._json(404, {"error": {"message": "not found"}})
+            try:
+                meta = json.loads(mp.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                meta = {}
+            fmt = re.sub(r"[^a-z0-9]", "", str(meta.get("format") or "mp3").lower())[:6] or "mp3"
+            removed = []
+            for p in (mp, DATA_DIR / (mid + "." + fmt)):
+                try:
+                    if p.is_file():
+                        p.unlink()
+                        removed.append(p.name)
+                except OSError:
+                    pass
+            if not removed:
+                return self._json(500, {"error": {"message": "删除失败"}})
+            return self._json(200, {"deleted": mid, "files": removed})
+        return self._json(404, {"error": {"message": "not found"}})
+
     def _music_lyrics(self, raw):
         """POST /api/music/lyrics：按描述/主题让文本模型写一版歌词。"""
         if not raw:

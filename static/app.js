@@ -1084,7 +1084,8 @@ function updateMusicHist() {
     item.innerHTML = `<div class="mh-cap"><b>${escHtml(title)}</b> · ${escHtml((h.caption || '').slice(0, 60))}</div>
       <audio controls preload="none" src="${url}"></audio>
       <div class="result-meta"><span>${escHtml(fmtBytes(h.size || 0))} · ${escHtml((h.format || 'mp3').toUpperCase())}</span>
-        <a class="btn ghost small" href="${url}" download="${escAttr(musicFileSafe(title, h.format || 'mp3'))}">下载</a></div>`;
+        <span class="mh-actions"><a class="btn ghost small" href="${url}" download="${escAttr(musicFileSafe(title, h.format || 'mp3'))}">下载</a>
+        <button class="btn ghost small" type="button" data-del="${escAttr(h.id)}">删除</button></span></div>`;
     if (h.lyrics) {
       const det = document.createElement('details');
       det.className = 'lyrics-out';
@@ -1177,6 +1178,23 @@ function initMusic() {
     musicShowTask();
   }));
   musicShowTask();
+
+  $('#musicHistory').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-del]');
+    if (!b) return;
+    const id = b.dataset.del;
+    const h = musicHistory.find((x) => x.id === id);
+    const name = h && h.title ? `《${h.title}》` : '这首';
+    if (!confirm(`删除${name}？音频文件也会一起删掉。`)) return;
+    try {
+      const r = await fetch('/api/music/library/' + encodeURIComponent(id), { method: 'DELETE' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      toast('已删除');
+      await loadMusicLibrary();
+    } catch (err) {
+      toast('删除失败：' + err.message);
+    }
+  });
 
   const caption = $('#musicCaption');
   caption.addEventListener('input', () => {
