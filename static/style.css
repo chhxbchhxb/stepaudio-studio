@@ -80,6 +80,8 @@ a { color: inherit; }
   padding: 3px 10px; background: var(--card);
   white-space: nowrap; flex: none;
 }
+.topbar .pill + .pill { margin-left: 0; }
+#usagePill { cursor: pointer; }
 main { max-width: 1120px; margin: 0 auto; padding: 30px 26px 90px; }
 
 .view { display: none; }
@@ -318,4 +320,6 @@ dialog::backdrop { background: rgba(25, 21, 17, .35); }
   .topbar { padding: 0 12px; gap: 8px; }
   .topbar h1 { font-size: 13px; }
   .topbar .pill { font-size: 10px; padding: 2px 8px; }
+  #healthPill { display: none; }  /* 窄屏只留额度 pill，key 状态看左下角圆点 */
+  #usagePill { margin-left: auto; }
 }

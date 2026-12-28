@@ -46,6 +46,9 @@ Key 读取顺序：环境变量 `STEPFUN_API_KEY` / `STEP_API_KEY` → 本目录
 - **音乐**是异步长任务：提交 → 每 5 秒轮询（查询抖动自动重试）→ `SUCCESS` 返回 base64 `audio`，一般 1–3 分钟。
   `SUCCESS` 时服务端把音频和元数据落盘到 `data/music/`（gitignored），刷新页面后「我的创作」仍在；
   没填歌名/歌词时：歌词用 `rewritten_lyrics`，歌名由 `step-3.5-flash` 根据歌词自动起（`/api/music/library` 列表 + `/api/music/library/<id>` 音频）。
+  「AI 写词」按钮走 `POST /api/music/lyrics`（`step-3.7-flash`，`reasoning_effort: low`）按描述/主题写一版歌词；
+  提交后的 task_id 存在 localStorage，刷新页面会接着轮询（15 分钟内有效）。
+- **额度**：顶栏的「额度」pill 来自 `GET /api/usage`（转发 `GET /step_plan/v1/usage`），点击可刷新。
 - **ASR 时间戳**来自 SSE 的 `transcript.text.delta`（`start_time`/`end_time`，ms），服务端聚合后返回。
 - 浏览器只和 `server.py` 说话；key 只在 `server.py` 进程里（仅 `/api/realtime/session` 按 realtime 协议需要下发），不写进前端文件。
 - 录音（ASR 页）用 AudioContext PCM → WAV(16k) 处理；Realtime 页直接 PCM16 24k 流。

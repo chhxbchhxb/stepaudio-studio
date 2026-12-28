@@ -173,6 +173,35 @@ fetch('/api/health').then((r) => r.json()).then((d) => {
   $('#railDot').classList.add('bad');
 });
 
+function fmtCredit(n) {
+  if (!isFinite(n)) return '—';
+  if (n >= 1e8) return (n / 1e8).toFixed(2).replace(/\.?0+$/, '') + '亿';
+  if (n >= 1e4) return (n / 1e4).toFixed(1).replace(/\.0$/, '') + '万';
+  return String(Math.round(n));
+}
+
+async function loadUsage() {
+  const pill = $('#usagePill');
+  if (!pill) return;
+  try {
+    const r = await fetch('/api/usage');
+    if (!r.ok) { pill.hidden = true; return; }
+    const d = await r.json();
+    const b = ((d.quota || {}).credit_buckets || [])[0];
+    if (!b || b.total == null) { pill.hidden = true; return; }
+    const total = Number(b.total), remaining = Number(b.remaining);
+    const pct = total > 0 ? Math.round((remaining / total) * 100) : 0;
+    pill.textContent = '额度 ' + fmtCredit(remaining);
+    const reset = b.resets_at_ms ? new Date(b.resets_at_ms).toLocaleDateString('zh-CN') : '';
+    pill.title = `${(d.plan || {}).name || 'Step Plan'} · 剩 ${fmtCredit(remaining)} / ${fmtCredit(total)}（${pct}%）`
+      + (reset ? ` · ${reset} 重置` : '') + ' · 点击刷新';
+    pill.hidden = false;
+  } catch (_) { pill.hidden = true; }
+}
+
+$('#usagePill').addEventListener('click', loadUsage);
+loadUsage();
+
 /* ============================ TTS ============================ */
 
 const TTS_SEEDS = {
@@ -1066,6 +1095,81 @@ function updateMusicHist() {
   });
 }
 
+const MUSIC_PENDING_KEY = 'sas.music.pending';
+
+function saveMusicPending(p) {
+  try { localStorage.setItem(MUSIC_PENDING_KEY, JSON.stringify(p)); } catch (_) {}
+}
+function clearMusicPending() {
+  try { localStorage.removeItem(MUSIC_PENDING_KEY); } catch (_) {}
+}
+
+// 轮询一个已提交的音乐任务直到出结果；成功/失败都会清掉 pending 并复位按钮状态。
+async function musicPollTask(tid, cap, t0) {
+  const btn = $('#musicGo');
+  musicPolling = true;
+  setBusy(btn, true, '生成中…');
+  $('#musicErr').classList.add('hidden');
+  $('#musicEmpty').classList.remove('hidden');
+  $('#musicEmpty').textContent = '生成中，一般 1–3 分钟…';
+  try {
+    let queryFails = 0;
+    for (;;) {
+      await sleep(5000);
+      const elapsed = Math.round((Date.now() - t0) / 1000);
+      $('#musicStatus').textContent = `生成中… 已等 ${elapsed}s`;
+      let q = null, qd = null;
+      try {
+        q = await postJSON('/api/music/query', { task_id: tid });
+        qd = await q.json();
+      } catch (_) { /* 网络抖动 → 下面统一重试 */ }
+      if (!q || !q.ok) {
+        queryFails += 1;
+        if (queryFails >= 5) throw new Error('查询连续失败 ' + queryFails + ' 次：' + (qd ? errText(qd) : '网络错误'));
+        $('#musicStatus').textContent = `查询抖动，重试中（${queryFails}）… 已等 ${elapsed}s`;
+        continue;
+      }
+      queryFails = 0;
+      if (qd.status === 'SUCCESS') {
+        if (!qd.audio) throw new Error('SUCCESS 但没有 audio 字段：' + Object.keys(qd).join(','));
+        const bytes = new Uint8Array(bufFromB64(qd.audio));
+        const blob = new Blob([bytes], { type: 'audio/mpeg' });
+        const secs = Math.round((Date.now() - t0) / 1000);
+        $('#musicStatus').textContent = `完成 · ${secs}s`;
+        const title = qd.title || '未命名';
+        const lyricsOut = qd.rewritten_lyrics || qd.lyrics || '';
+        const filename = musicFileSafe(title, 'mp3');
+        showAudio('music', blob, `《${title}》 · ${cap.slice(0, 40)} · ${fmtBytes(blob.size)} · ${secs}s`, filename);
+        showMusicLyrics(lyricsOut);
+        // 服务端已落盘（saved_id）；刷新「我的创作」即可持久化
+        if (qd.saved_id) await loadMusicLibrary();
+        break;
+      }
+      if (qd.status === 'FAILED') throw new Error(errText(qd.error || qd));
+      if (elapsed > 600) throw new Error('等待超时（10 分钟）');
+    }
+  } catch (e) {
+    showErr('music', e.message);
+    $('#musicStatus').textContent = '';
+    toast('生成失败');
+  } finally {
+    clearMusicPending();
+    musicPolling = false;
+    setBusy(btn, false);
+  }
+}
+
+// 刷新页面后接着上一首没轮询完的任务（15 分钟内有效）。
+function resumeMusicPending() {
+  let p = null;
+  try { p = JSON.parse(localStorage.getItem(MUSIC_PENDING_KEY) || 'null'); } catch (_) {}
+  if (!p || !p.tid) return;
+  const t0 = Number(p.t0) || Date.now();
+  if (Date.now() - t0 > 15 * 60 * 1000) { clearMusicPending(); return; }
+  $('#musicStatus').textContent = '恢复轮询…';
+  musicPollTask(p.tid, String(p.cap || ''), t0);
+}
+
 function initMusic() {
   loadMusicLibrary();
   $$('#musicTabs .seg-tab').forEach((t) => t.addEventListener('click', () => {
@@ -1082,6 +1186,27 @@ function initMusic() {
   $('#musicInspire').addEventListener('click', () => {
     caption.value = MUSIC_IDEAS[Math.floor(Math.random() * MUSIC_IDEAS.length)];
     $('#musicCaptionCount').textContent = caption.value.length + ' / 500';
+  });
+
+  const topicEl = $('#musicLyricsTopic');
+  if (topicEl) topicEl.setAttribute(ATTR, '主题（选填，如：凌晨便利店偶遇初恋）');
+  $('#musicWriteLyrics').addEventListener('click', async () => {
+    const btn = $('#musicWriteLyrics');
+    const cap = caption.value.trim();
+    const topic = ($('#musicLyricsTopic').value || '').trim();
+    if (!cap && !topic) return toast('先写音乐描述或主题');
+    setBusy(btn, true, '写词中…');
+    try {
+      const res = await postJSON('/api/music/lyrics', { caption: cap, topic });
+      const d = await res.json();
+      if (!res.ok) throw new Error(errText(d));
+      $('#musicLyrics').value = d.lyrics || '';
+      toast('歌词写好了，可继续改');
+    } catch (e) {
+      toast('写词失败：' + e.message);
+    } finally {
+      setBusy(btn, false);
+    }
   });
 
   const tagRow = $('#musicTags');
@@ -1145,61 +1270,26 @@ function initMusic() {
     setBusy(btn, true, '提交中…');
     $('#musicErr').classList.add('hidden');
     const t0 = Date.now();
+    let tid = '';
     try {
       const res = await postJSON('/api/music/submit', payload);
       const data = await res.json();
       if (!res.ok) throw new Error(errText(data));
-      const tid = data.task_id;
+      tid = data.task_id;
       if (!tid) throw new Error('没有返回 task_id：' + JSON.stringify(data).slice(0, 200));
-      $('#musicStatus').textContent = '已提交 · 等待生成…';
-      $('#musicEmpty').classList.remove('hidden');
-      $('#musicEmpty').textContent = '生成中，一般 1–3 分钟…';
-      setBusy(btn, true, '生成中…');
-
-      let queryFails = 0;
-      for (;;) {
-        await sleep(5000);
-        const elapsed = Math.round((Date.now() - t0) / 1000);
-        $('#musicStatus').textContent = `生成中… 已等 ${elapsed}s`;
-        let q = null, qd = null;
-        try {
-          q = await postJSON('/api/music/query', { task_id: tid });
-          qd = await q.json();
-        } catch (_) { /* 网络抖动 → 下面统一重试 */ }
-        if (!q || !q.ok) {
-          queryFails += 1;
-          if (queryFails >= 5) throw new Error('查询连续失败 ' + queryFails + ' 次：' + (qd ? errText(qd) : '网络错误'));
-          $('#musicStatus').textContent = `查询抖动，重试中（${queryFails}）… 已等 ${elapsed}s`;
-          continue;
-        }
-        queryFails = 0;
-        if (qd.status === 'SUCCESS') {
-          if (!qd.audio) throw new Error('SUCCESS 但没有 audio 字段：' + Object.keys(qd).join(','));
-          const bytes = new Uint8Array(bufFromB64(qd.audio));
-          const blob = new Blob([bytes], { type: 'audio/mpeg' });
-          const secs = Math.round((Date.now() - t0) / 1000);
-          $('#musicStatus').textContent = `完成 · ${secs}s`;
-          const title = qd.title || '未命名';
-          const lyricsOut = qd.rewritten_lyrics || qd.lyrics || '';
-          const filename = musicFileSafe(title, 'mp3');
-          showAudio('music', blob, `《${title}》 · ${cap.slice(0, 40)} · ${fmtBytes(blob.size)} · ${secs}s`, filename);
-          showMusicLyrics(lyricsOut);
-          // 服务端已落盘（saved_id）；刷新「我的创作」即可持久化
-          if (qd.saved_id) await loadMusicLibrary();
-          break;
-        }
-        if (qd.status === 'FAILED') throw new Error(errText(qd.error || qd));
-        if (elapsed > 600) throw new Error('等待超时（10 分钟）');
-      }
     } catch (e) {
+      musicPolling = false;
+      setBusy(btn, false);
       showErr('music', e.message);
       $('#musicStatus').textContent = '';
       toast('生成失败');
-    } finally {
-      musicPolling = false;
-      setBusy(btn, false);
+      return;
     }
+    $('#musicStatus').textContent = '已提交 · 等待生成…';
+    saveMusicPending({ tid, cap, t0 });
+    await musicPollTask(tid, cap, t0);
   });
+  resumeMusicPending();
 }
 
 /* ============================ 声音库 ============================ */

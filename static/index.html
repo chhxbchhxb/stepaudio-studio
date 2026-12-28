@@ -40,6 +40,7 @@
     <header class="topbar">
       <h1 id="viewTitle">StepAudio 3 语音合成</h1>
       <span class="pill" id="healthPill">连接中…</span>
+      <span class="pill" id="usagePill" hidden></span>
     </header>
 
     <main>
@@ -353,6 +354,10 @@
             <details class="card lyrics-card">
               <summary><span>歌名与歌词 <span class="hint">选填，不填由模型来写</span></span><span class="counter">⌄</span></summary>
               <div style="margin-top:10px">
+                <div class="row" style="margin-bottom:8px">
+                  <input type="text" id="musicLyricsTopic" maxlength="120" style="flex:1; min-width:0">
+                  <button class="btn ghost small" type="button" id="musicWriteLyrics">AI 写词</button>
+                </div>
                 <div class="tag-row" id="musicTags"></div>
                 <textarea id="musicLyrics" rows="8" maxlength="4000" placeholder="[Verse 1]&#10;……"></textarea>
               </div>

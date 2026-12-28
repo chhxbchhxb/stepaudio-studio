@@ -253,6 +253,44 @@ def _music_autotitle(caption, lyrics):
     return ""
 
 
+def _music_write_lyrics(caption, topic):
+    """用文本模型按描述写一版歌词；失败返回 None。"""
+    prompt = (
+        "你是一位中文流行歌曲作词人。根据下面的音乐描述写一首完整歌词，"
+        "带结构标签（如 [Intro] [Verse 1] [Chorus] [Bridge] [Outro]），标签独占一行。"
+        "歌词 12–24 行，押韵自然、适合演唱。只输出歌词本身，不要解释、不要标题、不要代码块。\n\n"
+        "音乐描述：" + (caption or "")[:500] + "\n"
+        + (("主题：" + topic[:200] + "\n") if topic else "")
+    )
+    payload = {
+        "model": "step-3.7-flash",
+        "messages": [{"role": "user", "content": prompt}],
+        "max_tokens": 2000,
+        "temperature": 0.9,
+        "reasoning_effort": "low",
+    }
+    for _ in range(2):
+        status, _, body = _upstream(
+            "POST", "/chat/completions",
+            body=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            content_type="application/json; charset=utf-8", timeout=90,
+        )
+        if status != 200:
+            continue
+        try:
+            d = json.loads(body.decode("utf-8"))
+            content = (((d.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+        except (ValueError, UnicodeDecodeError, AttributeError, IndexError):
+            continue
+        if not content:
+            continue
+        content = re.sub(r"^```[a-zA-Z]*\s*", "", content)
+        content = re.sub(r"\s*```$", "", content).strip()
+        if content:
+            return _unescape_lyrics(content)[:4000]
+    return None
+
+
 def _music_save(task_id, q):
     """把 SUCCESS 的音乐结果落盘到 data/music/（音频 + meta json），返回 meta。"""
     mid = re.sub(r"[^A-Za-z0-9_-]", "", str(task_id or ""))[:64]
@@ -407,6 +445,9 @@ class Handler(BaseHTTPRequestHandler):
                     "voices": REALTIME_VOICES,
                 },
             )
+        if path == "/api/usage":
+            status, rct, body = _upstream("GET", "/usage", timeout=20)
+            return self._send(status, rct, body)
         if path == "/api/music/library":
             return self._json(200, {"items": _music_library()})
         if path.startswith("/api/music/library/"):
@@ -443,6 +484,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._forward_json(raw, "/audio/music/submit", timeout=60)
         if path == "/api/music/query":
             return self._music_query(raw)
+        if path == "/api/music/lyrics":
+            return self._music_lyrics(raw)
         if path == "/api/chat":
             return self._forward_json(raw, "/chat/completions")
         if path == "/api/asr":
@@ -461,6 +504,23 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(502, result)
             return self._json(200, result)
         return self._json(404, {"error": {"message": "not found"}})
+
+    def _music_lyrics(self, raw):
+        """POST /api/music/lyrics：按描述/主题让文本模型写一版歌词。"""
+        if not raw:
+            return self._json(400, {"error": {"message": "空请求体"}})
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return self._json(400, {"error": {"message": "JSON 解析失败"}})
+        caption = str(payload.get("caption") or "").strip()
+        topic = str(payload.get("topic") or "").strip()
+        if not caption and not topic:
+            return self._json(400, {"error": {"message": "先写音乐描述或主题"}})
+        lyrics = _music_write_lyrics(caption, topic)
+        if lyrics is None:
+            return self._json(502, {"error": {"message": "写词失败：模型没有返回内容"}})
+        return self._json(200, {"lyrics": lyrics})
 
     def _music_query(self, raw):
         """转发 /audio/music/query；SUCCESS 时落盘 + 自动起歌名，响应里带上 title/id。"""
